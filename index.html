@@ -568,8 +568,11 @@ img.ic, img.ti, img.big2, .ec img, .st > img, .item img, .rv img, .note img.ic, 
   .game-tabs { display: none !important; }
 }
 @media (max-width: 959px) {
+  .game-tabs { display: grid; }
   .game-grid[data-gtab="board"] .g-night { display: none; }
   .game-grid[data-gtab="night"] .g-board { display: none; }
+  .game-grid[data-gtab="board"] .g-role { display: none; }
+  .game-grid[data-gtab="role"] .g-board { display: none; }
 }
 
 /* Color-Coded Board Tiles */
@@ -3394,6 +3397,7 @@ const guestRoom={
   via:"",
   timer:null,
   tab:"board",
+  mobTab:"board",
   sq:"",
   stype:"all",
   modal:null,
@@ -3680,7 +3684,7 @@ function disconnectGuest(clearState=false){
   guestRoom.peer=null;
   guestRoom.via="";
   if(clearState){
-    guestRoom.status="idle";guestRoom.state=null;guestRoom.err="";guestRoom.cur=0;guestRoom.followLatest=true;guestRoom.tab="board";guestRoom.sq="";guestRoom.stype="all";guestRoom.modal=null;guestRoom.dlgTxt="";guestRoom.acIdx=0;guestRoom.alert=null;guestRoom.lastAlertId=null;guestRoom.seat=null;guestRoom.isSpectator=false;guestRoom.myRole=null;guestRoom.myName="";guestRoom.pendingRender=false;
+    guestRoom.status="idle";guestRoom.state=null;guestRoom.err="";guestRoom.cur=0;guestRoom.followLatest=true;guestRoom.tab="board";guestRoom.mobTab="board";guestRoom.sq="";guestRoom.stype="all";guestRoom.modal=null;guestRoom.dlgTxt="";guestRoom.acIdx=0;guestRoom.alert=null;guestRoom.lastAlertId=null;guestRoom.seat=null;guestRoom.isSpectator=false;guestRoom.myRole=null;guestRoom.myName="";guestRoom.pendingRender=false;
   }
 }
 
@@ -4069,7 +4073,12 @@ function stepGuest(){
             </div>
           </div>`;
       }
-      bodyHtml=`<div class="game-grid">
+      const gmt=guestRoom.mobTab==="role"?"role":"board";
+      bodyHtml=`<div class="mob-tabs game-tabs">
+        <button class="${gmt==="board"?"on":""}" data-gmobtab="board">🗺 ${t("tabBoard")}</button>
+        <button class="${gmt==="role"?"on":""}" data-gmobtab="role">🎭 ${t("tabMyRole")}</button>
+      </div>
+      <div class="game-grid" data-gtab="${gmt}">
         <section class="panel g-board">${boardSection}</section>
         <section class="panel g-role">${rolePanelInner}</section>
       </div>`;
@@ -4169,6 +4178,7 @@ document.addEventListener("click",e=>{
   if(b.dataset.l)return setLang(b.dataset.l);
   if(b.dataset.mtab){st.mtab=b.dataset.mtab;return render()}
   if(b.dataset.gtab){st.gtab=b.dataset.gtab;return render()}
+  if(b.dataset.gmobtab){guestRoom.mobTab=b.dataset.gmobtab;return render()}
   if(b.dataset.gpa==="nominate"){
     const gs=guestRoom.state;
     if(gs&&Array.isArray(gs.nomUsed)&&gs.nomUsed.includes(guestRoom.seat))return;
@@ -4268,9 +4278,9 @@ document.addEventListener("click",e=>{
         if(k==="arrested"&&!ev(roles[roleAt(a)])&&!p.milk_evil)st.game.rep=Math.min(repStart(),st.game.rep+2);
         if(k==="dead")removeVictim(a);
       }
-      if(next&&(k==="investigated"||k==="honest")){
+      if(next&&k==="investigated"){
         const nn=curN();
-        if(p.investigated&&p.honest&&effId(a,nn)==="priest"&&!wrongInfo(a,nn)){
+        if(p.investigated&&effId(a,nn)==="priest"&&!wrongInfo(a,nn)){
           const nm=(st.names[a]||"").trim(),an=nm?`#${a} ${nm}`:`#${a}`;
           const msgEn=`${an} is the Priest!`,msgVi=`${an} là Mục Sư!`;
           pushGuestAlert("priest","⛪","priestPopT",msgEn,msgVi);
