@@ -3342,25 +3342,36 @@ async function exportHowTo(fmt){
 }
 
 
-// ===== LIVE ROOM & GUEST VIEW ENGINE (WebRTC PeerJS + BroadcastChannel fallback) =====
-const PEER_PREFIX="sd-dedup-v1-";
-let _peerJsPromise=null;
-function loadPeerJS(){
-  if(window.Peer)return Promise.resolve(window.Peer);
-  if(_peerJsPromise)return _peerJsPromise;
-  const urls=["https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js","https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"];
-  _peerJsPromise=new Promise((resolve,reject)=>{
+// ===== LIVE ROOM & GUEST VIEW ENGINE (MQTT over WSS + BroadcastChannel fallback) =====
+const ROOM_TOPIC_PREFIX="sd-dedup-v2/";
+const MQTT_BROKERS=[
+  "wss://broker.emqx.io:8084/mqtt",
+  "wss://broker.hivemq.com:8884/mqtt"
+];
+const upTopic=c=>ROOM_TOPIC_PREFIX+c+"/up";
+const downTopic=c=>ROOM_TOPIC_PREFIX+c+"/down";
+const toTopic=(c,cid)=>ROOM_TOPIC_PREFIX+c+"/to/"+cid;
+
+let _mqttJsPromise=null;
+function loadMqttJS(){
+  if(window.mqtt&&typeof window.mqtt.connect==="function")return Promise.resolve(window.mqtt);
+  if(_mqttJsPromise)return _mqttJsPromise;
+  const urls=[
+    "https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js",
+    "https://cdn.jsdelivr.net/npm/mqtt@5.10.1/dist/mqtt.min.js"
+  ];
+  _mqttJsPromise=new Promise((resolve,reject)=>{
     const tryIdx=i=>{
-      if(i>=urls.length)return reject(new Error("PeerJS load failed"));
+      if(i>=urls.length){_mqttJsPromise=null;return reject(new Error("MQTT load failed"));}
       const s=document.createElement("script");
       s.src=urls[i];s.async=true;
-      s.onload=()=>window.Peer?resolve(window.Peer):tryIdx(i+1);
+      s.onload=()=>(window.mqtt&&typeof window.mqtt.connect==="function")?resolve(window.mqtt):tryIdx(i+1);
       s.onerror=()=>tryIdx(i+1);
       document.head.appendChild(s);
     };
     tryIdx(0);
   });
-  return _peerJsPromise;
+  return _mqttJsPromise;
 }
 function genRoomCode(){
   const ch="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -3376,8 +3387,10 @@ const hostRoom={
   pass:savedRoomCfg.pass||genRoomPass(),
   status:"idle",
   err:"",
-  peer:null,
-  conns:new Set(),
+  mqtt:null,
+  brokerIdx:0,
+  remoteGuests:new Map(),
+  pruneTimer:null,
   localGuests:new Set(),
   localSeats:new Map(),
   bc:null
@@ -3390,12 +3403,14 @@ const guestRoom={
   state:null,
   cur:0,
   followLatest:true,
-  peer:null,
-  conn:null,
+  mqtt:null,
   bc:null,
   cid:"g"+Math.random().toString(36).slice(2,10),
   via:"",
   timer:null,
+  fbTimer:null,
+  retryTimer:null,
+  pingTimer:null,
   tab:"board",
   mobTab:"board",
   sq:"",
@@ -3417,15 +3432,25 @@ const guestPadKey=()=>"dd_gpad_"+(guestRoom.code||"default");
 const guestSeatKey=()=>"dd_gseat_"+(guestRoom.code||"default");
 const loadGuestPad=()=>{guestRoom.padTxt=store.get(guestPadKey(),"");};
 function sendGuestMsg(msg){
-  if(guestRoom.via==="local"&&guestRoom.bc){try{guestRoom.bc.postMessage(Object.assign({cid:guestRoom.cid},msg))}catch(_){}}
-  else if(guestRoom.via==="p2p"&&guestRoom.conn&&guestRoom.conn.open){try{guestRoom.conn.send(msg)}catch(_){}}
+  if(guestRoom.via==="local"&&guestRoom.bc){
+    try{guestRoom.bc.postMessage(Object.assign({cid:guestRoom.cid},msg))}catch(_){}
+  }else if(guestRoom.via==="mqtt"&&guestRoom.mqtt&&guestRoom.mqtt.connected){
+    try{guestRoom.mqtt.publish(upTopic(guestRoom.code),JSON.stringify(Object.assign({cid:guestRoom.cid},msg)))}catch(_){}
+  }
 }
 const saveGuestPad=()=>store.set(guestPadKey(),guestRoom.padTxt);
 
+function pruneRemoteGuests(){
+  const now=Date.now();
+  let changed=false;
+  for(const [cid,rg] of hostRoom.remoteGuests.entries()){
+    if(now-rg.ts>75000){hostRoom.remoteGuests.delete(cid);changed=true;}
+  }
+  return changed;
+}
 function hostGuestCount(){
-  let n=hostRoom.localGuests.size;
-  for(const c of hostRoom.conns)if(c&&c.open&&c._authed)n++;
-  return n;
+  pruneRemoteGuests();
+  return hostRoom.localGuests.size+hostRoom.remoteGuests.size;
 }
 
 function seatRoleFor(a){
@@ -3467,13 +3492,15 @@ function buildPublicState(){
 function broadcastPublicState(){
   if(!hostRoom.active)return;
   const payload=buildPublicState();
-  for(const c of hostRoom.conns){
-    if(c&&c.open&&c._authed){
-      try{
-        c.send({type:"state",state:payload});
-        if(c._seat)c.send({type:"seat_role",a:c._seat,roleId:seatRoleFor(c._seat),name:(st.names&&st.names[c._seat])||""});
-      }catch(_){}
-    }
+  if(hostRoom.mqtt&&hostRoom.mqtt.connected){
+    try{
+      hostRoom.mqtt.publish(downTopic(hostRoom.code),JSON.stringify({type:"state",state:payload}));
+      for(const [cid,rg] of hostRoom.remoteGuests.entries()){
+        if(rg&&rg.seat){
+          hostRoom.mqtt.publish(toTopic(hostRoom.code,cid),JSON.stringify({type:"seat_role",a:rg.seat,roleId:seatRoleFor(rg.seat),name:(st.names&&st.names[rg.seat])||""}));
+        }
+      }
+    }catch(_){}
   }
   if(hostRoom.bc){
     try{
@@ -3486,16 +3513,19 @@ function broadcastPublicState(){
 }
 
 function closeHostRoom(){
-  for(const c of hostRoom.conns){
-    if(c&&c.open){try{c.send({type:"room_closed"});c.close()}catch(_){}}
+  clearInterval(hostRoom.pruneTimer);hostRoom.pruneTimer=null;
+  if(hostRoom.mqtt){
+    try{
+      if(hostRoom.mqtt.connected)hostRoom.mqtt.publish(downTopic(hostRoom.code),JSON.stringify({type:"room_closed"}));
+      hostRoom.mqtt.end(true);
+    }catch(_){}
   }
-  hostRoom.conns.clear();
+  hostRoom.mqtt=null;
+  hostRoom.remoteGuests.clear();
   hostRoom.localGuests.clear();
   hostRoom.localSeats.clear();
   if(hostRoom.bc){try{hostRoom.bc.postMessage({type:"room_closed"});hostRoom.bc.close()}catch(_){}}
   hostRoom.bc=null;
-  if(hostRoom.peer){try{hostRoom.peer.destroy()}catch(_){}}
-  hostRoom.peer=null;
   hostRoom.active=false;
   hostRoom.status="idle";
   hostRoom.err="";
@@ -3517,12 +3547,13 @@ function handleGuestNomination(fromAddr,toAddr){
   saveG();
   render();
 }
-function isSeatTaken(a,excludeCid,excludeConn){
+function isSeatTaken(a,excludeCid){
+  pruneRemoteGuests();
   for(const [cid,sa] of hostRoom.localSeats.entries()){
     if(cid!==excludeCid&&sa===a)return true;
   }
-  for(const c of hostRoom.conns){
-    if(c&&c.open&&c._authed&&c!==excludeConn&&c._seat===a)return true;
+  for(const [cid,rg] of hostRoom.remoteGuests.entries()){
+    if(cid!==excludeCid&&rg&&rg.seat===a)return true;
   }
   return false;
 }
@@ -3536,7 +3567,12 @@ function startHostRoom(rawCode,rawPass){
   hostRoom.active=true;
   hostRoom.status="connecting";
   hostRoom.err="";
+  hostRoom.brokerIdx=0;
   store.set("dd_room_cfg",{code,pass});
+
+  hostRoom.pruneTimer=setInterval(()=>{
+    if(hostRoom.active&&pruneRemoteGuests())render();
+  },15000);
 
   if(typeof BroadcastChannel!=="undefined"){
     try{
@@ -3555,7 +3591,7 @@ function startHostRoom(rawCode,rawPass){
             const a=parseInt(m.seat,10);
             if(!a||a<1||a>st.n){
               bc.postMessage({type:"auth_err",cid:m.cid,reason:"seat_range",max:st.n});
-            }else if(isSeatTaken(a,m.cid,null)){
+            }else if(isSeatTaken(a,m.cid)){
               bc.postMessage({type:"auth_err",cid:m.cid,reason:"seat_taken",seat:a});
             }else{
               if(m.cid){hostRoom.localGuests.add(m.cid);hostRoom.localSeats.set(m.cid,a);}
@@ -3590,82 +3626,114 @@ function startHostRoom(rawCode,rawPass){
   }
   render();
 
-  loadPeerJS().then(PeerCtor=>{
+  const connectHostBroker=(mqttLib,bIdx)=>{
     if(!hostRoom.active||hostRoom.code!==code)return;
-    const peer=new PeerCtor(PEER_PREFIX+code,{debug:0});
-    hostRoom.peer=peer;
-    peer.on("open",()=>{
-      if(hostRoom.peer!==peer)return;
-      hostRoom.status="online";hostRoom.err="";render();
+    if(bIdx>=MQTT_BROKERS.length){
+      hostRoom.status="local";render();return;
+    }
+    hostRoom.brokerIdx=bIdx;
+    let opened=false;
+    const clientId="sdh_"+code+"_"+Math.random().toString(36).slice(2,8);
+    const client=mqttLib.connect(MQTT_BROKERS[bIdx],{
+      clientId,
+      clean:true,
+      connectTimeout:6000,
+      reconnectPeriod:2500,
+      keepalive:30
     });
-    peer.on("connection",conn=>{
-      conn.on("data",m=>{
-        if(!m||typeof m!=="object")return;
-        if(m.type==="auth"){
-          if(String(m.pass||"").trim()!==hostRoom.pass){
-            try{conn.send({type:"auth_err",reason:"wrong_pass"})}catch(_){}
-            setTimeout(()=>{try{conn.close()}catch(_){}},300);
-          }else if(m.asGuest){
-            conn._authed=true;conn._seat=null;
-            hostRoom.conns.add(conn);
-            try{conn.send({type:"auth_ok",asGuest:true,seat:null,state:buildPublicState()})}catch(_){}
-            render();
+    hostRoom.mqtt=client;
+    const fbTimer=setTimeout(()=>{
+      if(!opened&&hostRoom.mqtt===client&&hostRoom.active&&hostRoom.code===code){
+        try{client.end(true)}catch(_){}
+        connectHostBroker(mqttLib,bIdx+1);
+      }
+    },6500);
+    const sendTo=(cid,obj)=>{
+      try{client.publish(toTopic(code,cid),JSON.stringify(obj))}catch(_){}
+    };
+    client.on("connect",()=>{
+      if(hostRoom.mqtt!==client||!hostRoom.active)return;
+      opened=true;clearTimeout(fbTimer);
+      client.subscribe(upTopic(code),err=>{
+        if(hostRoom.mqtt!==client||!hostRoom.active)return;
+        if(!err){
+          hostRoom.status="online";hostRoom.err="";render();
+          broadcastPublicState();
+        }
+      });
+    });
+    client.on("message",(topic,buf)=>{
+      if(hostRoom.mqtt!==client||!hostRoom.active)return;
+      let m=null;
+      try{m=JSON.parse(buf.toString())}catch(_){return;}
+      if(!m||typeof m!=="object"||!m.cid)return;
+      const cid=String(m.cid);
+      if(m.type==="auth"){
+        if(String(m.pass||"").trim()!==hostRoom.pass){
+          sendTo(cid,{type:"auth_err",reason:"wrong_pass"});
+        }else if(m.asGuest){
+          hostRoom.remoteGuests.set(cid,{seat:null,asGuest:true,ts:Date.now()});
+          sendTo(cid,{type:"auth_ok",asGuest:true,seat:null,state:buildPublicState()});
+          render();
+        }else{
+          const a=parseInt(m.seat,10);
+          if(!a||a<1||a>st.n){
+            sendTo(cid,{type:"auth_err",reason:"seat_range",max:st.n});
+          }else if(isSeatTaken(a,cid)){
+            sendTo(cid,{type:"auth_err",reason:"seat_taken",seat:a});
           }else{
-            const a=parseInt(m.seat,10);
-            if(!a||a<1||a>st.n){
-              try{conn.send({type:"auth_err",reason:"seat_range",max:st.n})}catch(_){}
-              setTimeout(()=>{try{conn.close()}catch(_){}},300);
-            }else if(isSeatTaken(a,null,conn)){
-              try{conn.send({type:"auth_err",reason:"seat_taken",seat:a})}catch(_){}
-              setTimeout(()=>{try{conn.close()}catch(_){}},300);
-            }else{
-              conn._authed=true;conn._seat=a;
-              hostRoom.conns.add(conn);
-              try{conn.send({type:"auth_ok",asGuest:false,seat:a,roleId:seatRoleFor(a),name:(st.names&&st.names[a])||"",state:buildPublicState()})}catch(_){}
-              render();
-            }
+            hostRoom.remoteGuests.set(cid,{seat:a,asGuest:false,ts:Date.now()});
+            sendTo(cid,{type:"auth_ok",asGuest:false,seat:a,roleId:seatRoleFor(a),name:(st.names&&st.names[a])||"",state:buildPublicState()});
+            render();
           }
-        }else if(m.type==="sync_req"&&conn._authed){
-          try{conn.send({type:"state",state:buildPublicState()})}catch(_){}
-        }else if(m.type==="claim_seat"&&conn._authed){
+        }
+      }else if(m.type==="leave"){
+        if(hostRoom.remoteGuests.delete(cid))render();
+      }else{
+        const rg=hostRoom.remoteGuests.get(cid);
+        if(!rg)return;
+        rg.ts=Date.now();
+        if(m.type==="ping"){
+          return;
+        }else if(m.type==="sync_req"){
+          sendTo(cid,{type:"state",state:buildPublicState()});
+          if(rg.seat)sendTo(cid,{type:"seat_role",a:rg.seat,roleId:seatRoleFor(rg.seat),name:(st.names&&st.names[rg.seat])||""});
+        }else if(m.type==="claim_seat"){
           const a=+m.a;
           if(a>=1&&a<=st.n){
-            conn._seat=a;
-            try{conn.send({type:"seat_role",a,roleId:seatRoleFor(a),name:(st.names&&st.names[a])||""})}catch(_){}
+            rg.seat=a;
+            sendTo(cid,{type:"seat_role",a,roleId:seatRoleFor(a),name:(st.names&&st.names[a])||""});
           }else{
-            conn._seat=null;
+            rg.seat=null;
           }
-        }else if(m.type==="set_name"&&conn._authed){
+        }else if(m.type==="set_name"){
           const a=+m.a;
           if(a>=1&&a<=st.n){
             st.names[a]=String(m.name||"").slice(0,40);
             saveG();render();
           }
-        }else if(m.type==="nominate"&&conn._authed){
-          const seat=conn._seat||+m.from;
+        }else if(m.type==="nominate"){
+          const seat=rg.seat||+m.from;
           handleGuestNomination(seat,m.to);
         }
-      });
-      conn.on("close",()=>{hostRoom.conns.delete(conn);render()});
-      conn.on("error",()=>{hostRoom.conns.delete(conn);render()});
-    });
-    peer.on("disconnected",()=>{
-      if(hostRoom.active&&hostRoom.peer===peer&&!peer.destroyed){
-        hostRoom.status="connecting";render();
-        setTimeout(()=>{try{if(hostRoom.active&&hostRoom.peer===peer&&!peer.destroyed)peer.reconnect()}catch(_){}},1500);
       }
     });
-    peer.on("error",err=>{
-      if(hostRoom.peer!==peer)return;
-      if(err&&err.type==="unavailable-id"){
-        hostRoom.err=t("roomIdTaken");
-        hostRoom.status="local";
-      }else{
-        hostRoom.status="local";
-      }
-      render();
+    client.on("reconnect",()=>{
+      if(hostRoom.mqtt===client&&hostRoom.active){hostRoom.status="connecting";render();}
     });
-  }).catch(()=>{
+    client.on("offline",()=>{
+      if(hostRoom.mqtt===client&&hostRoom.active&&opened){hostRoom.status="connecting";render();}
+    });
+    client.on("error",()=>{
+      if(!opened&&hostRoom.mqtt===client&&hostRoom.active&&hostRoom.code===code){
+        clearTimeout(fbTimer);
+        try{client.end(true)}catch(_){}
+        connectHostBroker(mqttLib,bIdx+1);
+      }
+    });
+  };
+
+  loadMqttJS().then(mqttLib=>connectHostBroker(mqttLib,0)).catch(()=>{
     if(hostRoom.active&&hostRoom.code===code){
       hostRoom.status="local";render();
     }
@@ -3674,14 +3742,20 @@ function startHostRoom(rawCode,rawPass){
 
 function disconnectGuest(clearState=false){
   clearTimeout(guestRoom.timer);guestRoom.timer=null;
+  clearTimeout(guestRoom.fbTimer);guestRoom.fbTimer=null;
+  clearTimeout(guestRoom.retryTimer);guestRoom.retryTimer=null;
+  clearInterval(guestRoom.pingTimer);guestRoom.pingTimer=null;
   if(guestRoom.bc){
     try{guestRoom.bc.postMessage({type:"leave",cid:guestRoom.cid});guestRoom.bc.close()}catch(_){}
     guestRoom.bc=null;
   }
-  if(guestRoom.conn){try{guestRoom.conn.close()}catch(_){}}
-  guestRoom.conn=null;
-  if(guestRoom.peer){try{guestRoom.peer.destroy()}catch(_){}}
-  guestRoom.peer=null;
+  if(guestRoom.mqtt){
+    try{
+      if(guestRoom.mqtt.connected&&guestRoom.code)guestRoom.mqtt.publish(upTopic(guestRoom.code),JSON.stringify({type:"leave",cid:guestRoom.cid}));
+      guestRoom.mqtt.end(true);
+    }catch(_){}
+    guestRoom.mqtt=null;
+  }
   guestRoom.via="";
   if(clearState){
     guestRoom.status="idle";guestRoom.state=null;guestRoom.err="";guestRoom.cur=0;guestRoom.followLatest=true;guestRoom.tab="board";guestRoom.mobTab="board";guestRoom.sq="";guestRoom.stype="all";guestRoom.modal=null;guestRoom.dlgTxt="";guestRoom.acIdx=0;guestRoom.alert=null;guestRoom.lastAlertId=null;guestRoom.seat=null;guestRoom.isSpectator=false;guestRoom.myRole=null;guestRoom.myName="";guestRoom.pendingRender=false;
@@ -3737,7 +3811,9 @@ function joinGuestRoom(rawCode,rawPass,rawSeat,asGuest=false){
   const onAuthOk=(via,m)=>{
     if(settled)return;
     settled=true;
-    clearTimeout(guestRoom.timer);
+    clearTimeout(guestRoom.timer);guestRoom.timer=null;
+    clearTimeout(guestRoom.fbTimer);guestRoom.fbTimer=null;
+    clearTimeout(guestRoom.retryTimer);guestRoom.retryTimer=null;
     guestRoom.via=via;
     guestRoom.status="connected";
     guestRoom.err="";
@@ -3748,13 +3824,21 @@ function joinGuestRoom(rawCode,rawPass,rawSeat,asGuest=false){
     guestRoom.pendingRender=false;
     loadGuestPad();
     st.view="guest";
-    if(via==="local"&&guestRoom.peer){try{guestRoom.peer.destroy()}catch(_){}guestRoom.peer=null;guestRoom.conn=null;}
+    if(via==="local"&&guestRoom.mqtt){try{guestRoom.mqtt.end(true)}catch(_){}guestRoom.mqtt=null;}
+    if(via==="mqtt"){
+      clearInterval(guestRoom.pingTimer);
+      guestRoom.pingTimer=setInterval(()=>{
+        if(guestRoom.via==="mqtt"&&guestRoom.status==="connected")sendGuestMsg({type:"ping"});
+      },20000);
+    }
     applyGuestState(m.state);
   };
   const onAuthErr=(m)=>{
     if(settled)return;
     settled=true;
-    clearTimeout(guestRoom.timer);
+    clearTimeout(guestRoom.timer);guestRoom.timer=null;
+    clearTimeout(guestRoom.fbTimer);guestRoom.fbTimer=null;
+    clearTimeout(guestRoom.retryTimer);guestRoom.retryTimer=null;
     disconnectGuest(false);
     guestRoom.status="error";
     if(m&&m.reason==="seat_taken")guestRoom.err=t("seatTaken").replace("{a}",m.seat||seatNum||"");
@@ -3790,55 +3874,86 @@ function joinGuestRoom(rawCode,rawPass,rawSeat,asGuest=false){
 
   guestRoom.timer=setTimeout(()=>{
     if(!settled){
+      settled=true;
       disconnectGuest(false);
       guestRoom.status="error";
       guestRoom.err=t("roomNotFound");
       render();
     }
-  },10000);
+  },15000);
+
+  const connectGuestBroker=(mqttLib,bIdx)=>{
+    if(settled||guestRoom.status!=="connecting")return;
+    if(bIdx>=MQTT_BROKERS.length)return;
+    const clientId="sdg_"+guestRoom.cid+"_"+Math.random().toString(36).slice(2,6);
+    const client=mqttLib.connect(MQTT_BROKERS[bIdx],{
+      clientId,
+      clean:true,
+      connectTimeout:6000,
+      reconnectPeriod:2500,
+      keepalive:30
+    });
+    guestRoom.mqtt=client;
+    let triedNext=false;
+    const tryNext=()=>{
+      if(triedNext||settled||guestRoom.mqtt!==client)return;
+      triedNext=true;
+      clearTimeout(guestRoom.fbTimer);guestRoom.fbTimer=null;
+      clearTimeout(guestRoom.retryTimer);guestRoom.retryTimer=null;
+      if(bIdx+1<MQTT_BROKERS.length){
+        try{client.end(true)}catch(_){}
+        connectGuestBroker(mqttLib,bIdx+1);
+      }
+    };
+    guestRoom.fbTimer=setTimeout(tryNext,6500);
+    client.on("connect",()=>{
+      if(guestRoom.mqtt!==client)return;
+      if(settled&&guestRoom.via==="mqtt"){
+        client.subscribe([downTopic(code),toTopic(code,guestRoom.cid)],()=>{
+          guestRoom.status="connected";
+          sendGuestMsg({type:"auth",pass,seat:guestRoom.seat||seatNum,asGuest:guestRoom.isSpectator});
+          render();
+        });
+        return;
+      }
+      if(settled)return;
+      client.subscribe([downTopic(code),toTopic(code,guestRoom.cid)],err=>{
+        if(err||settled||guestRoom.mqtt!==client)return;
+        const authMsg=JSON.stringify({type:"auth",cid:guestRoom.cid,pass,seat:seatNum,asGuest:!!asGuest});
+        try{client.publish(upTopic(code),authMsg)}catch(_){}
+        guestRoom.retryTimer=setTimeout(()=>{
+          if(!settled&&guestRoom.mqtt===client&&client.connected){
+            try{client.publish(upTopic(code),authMsg)}catch(_){}
+          }
+        },2500);
+      });
+    });
+    client.on("message",(topic,buf)=>{
+      if(guestRoom.mqtt!==client)return;
+      let m=null;
+      try{m=JSON.parse(buf.toString())}catch(_){return;}
+      if(!m||typeof m!=="object")return;
+      if(m.type==="auth_ok")return onAuthOk("mqtt",m);
+      if(m.type==="auth_err")return onAuthErr(m);
+      if(m.type==="state"&&guestRoom.via==="mqtt")return applyGuestState(m.state);
+      if(m.type==="seat_role"&&guestRoom.via==="mqtt")return onSeatRole(m);
+      if(m.type==="room_closed"&&guestRoom.via==="mqtt"){
+        guestRoom.status="disconnected";showToast(t("roomClosedMsg"));render();
+      }
+    });
+    client.on("offline",()=>{
+      if(guestRoom.mqtt===client&&guestRoom.via==="mqtt"&&guestRoom.status==="connected"){
+        guestRoom.status="disconnected";render();
+      }
+    });
+    client.on("error",()=>{
+      if(!settled&&guestRoom.mqtt===client)tryNext();
+    });
+  };
 
   setTimeout(()=>{
     if(settled||guestRoom.status!=="connecting")return;
-    loadPeerJS().then(PeerCtor=>{
-      if(settled||guestRoom.status!=="connecting")return;
-      const peer=new PeerCtor({debug:0});
-      guestRoom.peer=peer;
-      peer.on("open",()=>{
-        if(settled||guestRoom.peer!==peer)return;
-        const conn=peer.connect(PEER_PREFIX+code,{reliable:true});
-        guestRoom.conn=conn;
-        conn.on("open",()=>{
-          try{conn.send({type:"auth",pass,seat:seatNum,asGuest:!!asGuest})}catch(_){}
-        });
-        conn.on("data",m=>{
-          if(!m||typeof m!=="object")return;
-          if(m.type==="auth_ok")return onAuthOk("p2p",m);
-          if(m.type==="auth_err")return onAuthErr(m);
-          if(m.type==="state")return applyGuestState(m.state);
-          if(m.type==="seat_role")return onSeatRole(m);
-          if(m.type==="room_closed"){
-            guestRoom.status="disconnected";showToast(t("roomClosedMsg"));
-          }
-        });
-        conn.on("close",()=>{
-          if(guestRoom.via==="p2p"&&guestRoom.status==="connected"){
-            guestRoom.status="disconnected";render();
-          }
-        });
-        conn.on("error",()=>{
-          if(!settled){
-            settled=true;clearTimeout(guestRoom.timer);
-            disconnectGuest(false);guestRoom.status="error";guestRoom.err=t("roomNotFound");render();
-          }
-        });
-      });
-      peer.on("error",()=>{
-        if(!settled){
-          settled=true;clearTimeout(guestRoom.timer);
-          disconnectGuest(false);guestRoom.status="error";guestRoom.err=t("roomNotFound");render();
-        }
-      });
-    }).catch(()=>{
+    loadMqttJS().then(mqttLib=>connectGuestBroker(mqttLib,0)).catch(()=>{
       if(!settled){
         settled=true;clearTimeout(guestRoom.timer);
         disconnectGuest(false);guestRoom.status="error";guestRoom.err=t("roomNotFound");render();
@@ -3846,7 +3961,6 @@ function joinGuestRoom(rawCode,rawPass,rawSeat,asGuest=false){
     });
   },250);
 }
-
 function roomModal(){
   const gCnt=hostGuestCount();
   const statusLbl=hostRoom.status==="online"?t("roomOnline"):hostRoom.status==="local"?t("roomLocalOnly"):t("roomConnecting");
@@ -4109,12 +4223,25 @@ function stepGuest(){
 }
 
 document.addEventListener("visibilitychange",()=>{
-  if(!document.hidden&&st.view==="guest"&&guestRoom.status==="disconnected"&&guestRoom.code&&guestRoom.pass){
-    joinGuestRoom(guestRoom.code,guestRoom.pass,guestRoom.seatInput||guestRoom.seat,guestRoom.isSpectator);
+  if(!document.hidden){
+    if(hostRoom.active&&hostRoom.mqtt){
+      if(!hostRoom.mqtt.connected){try{hostRoom.mqtt.reconnect()}catch(_){}}
+      else broadcastPublicState();
+    }
+    if(st.view==="guest"&&guestRoom.code&&guestRoom.pass){
+      if(guestRoom.status==="disconnected"||(guestRoom.via==="mqtt"&&(!guestRoom.mqtt||!guestRoom.mqtt.connected))){
+        joinGuestRoom(guestRoom.code,guestRoom.pass,guestRoom.seatInput||guestRoom.seat,guestRoom.isSpectator);
+      }else if(guestRoom.status==="connected"){
+        sendGuestMsg({type:"sync_req"});
+      }
+    }
   }
 });
 window.addEventListener("beforeunload",()=>{
   if(guestRoom.bc){try{guestRoom.bc.postMessage({type:"leave",cid:guestRoom.cid})}catch(_){}}
+  if(guestRoom.mqtt&&guestRoom.mqtt.connected&&guestRoom.code){
+    try{guestRoom.mqtt.publish(upTopic(guestRoom.code),JSON.stringify({type:"leave",cid:guestRoom.cid}))}catch(_){}
+  }
 });
 
 function tool(){
