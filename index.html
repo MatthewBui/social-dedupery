@@ -788,30 +788,45 @@ button.tile.has-pub { box-shadow: inset 0 0 0 1.5px var(--ok); }
   position: fixed; inset: 0; background: var(--bg);
   display: flex; align-items: center; justify-content: center;
   padding: 1rem; z-index: 30;
+  height: 100vh; height: 100dvh;
+  overflow: hidden;
 }
 .md {
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--r);
-  padding: 1.2rem; max-width: 36rem; width: 100%; max-height: 88vh; overflow: auto;
-  display: grid; gap: .85rem; text-align: center; box-shadow: var(--shadow);
+  padding: 1.2rem;
+  max-width: 36rem; width: 100%;
+  max-height: 80vh; max-height: 80dvh;
+  overflow-y: auto; overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+  display: flex; flex-direction: column; gap: .85rem;
+  text-align: center; box-shadow: var(--shadow);
 }
+.md > * { flex-shrink: 0; }
+.md::-webkit-scrollbar { width: 6px; }
+.md::-webkit-scrollbar-track { background: transparent; }
+.md::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
 .md.xl { max-width: 56rem; padding: 1.35rem; }
 .md.pm { max-width: 52rem; padding: 1.3rem; text-align: left; }
 .md.nt { text-align: left; }
 .md-hd {
   display: flex; align-items: center; justify-content: space-between; gap: .6rem;
 }
-.md-hd h2, .md-hd h3 { font-size: 1.3rem; }
-.md-close { min-height: 36px; width: 36px; padding: 0; border-radius: 50%; font-size: 1rem; }
+.md-hd h2, .md-hd h3 { font-size: 1.3rem; min-width: 0; overflow-wrap: anywhere; }
+.md-close { min-height: 36px; width: 36px; padding: 0; border-radius: 50%; font-size: 1rem; flex-shrink: 0; }
 @media (max-width: 640px) {
   .ov { align-items: flex-end; padding: 0; }
-  .md {
-    max-width: 100%; max-height: 91vh;
+  .md, .md.xl, .md.pm {
+    max-width: 100%;
+    max-height: 80vh; max-height: 80dvh;
     border-radius: 20px 20px 0 0; border-bottom: 0;
     padding: 1rem 1rem calc(1.2rem + var(--safe-b));
   }
 }
 
-.md img.big2 { width: 5.2rem; height: 5.2rem; object-fit: contain; margin: auto; }
+.md img.big2 { width: 5.2rem; height: 5.2rem; object-fit: contain; margin: 0 auto; }
 .pm2 { display: grid; gap: 1.1rem; }
 @media (min-width: 780px) { .pm2 { grid-template-columns: .85fr 1.25fr; } }
 .pm2 .lc { display: grid; gap: .45rem; justify-items: center; text-align: center; align-content: start; }
@@ -1211,7 +1226,7 @@ const T={en:{
   stepsDone:"done",useScript:"Play with this script ›",
   roomBtn:"Room",roomTitle:"Game Room (Host)",roomJoinBtn:"Join Room (Player)",roomJoinD:"Enter room code & password to view live public board",
   roomCode:"Room Code",roomPass:"Password",roomCreate:"Create Room",roomHostBtn:"Create Room (Host)",roomHostD:"Open a live room so players can view the public board",roomGoHost:"Go to Host View ›",roomClose:"Close Room",roomSync:"Sync Now",
-  roomCopyLink:"Copy Invite Link",roomCopyInfo:"Copy Code & Pass",roomCopied:"Copied!",
+  roomCopyLink:"Copy Invite Link",roomCopyInfo:"Copy Code & Pass",roomCopied:"Copied!",roomCopyManual:"Tap & hold the text below to copy:",
   roomOnline:"Live · Online",roomLocalOnly:"Local Tab Sync",roomConnecting:"Connecting…",roomDisconnected:"Disconnected",
   roomGuests:"Connected players",roomHint:"Share the room code & password (or invite link) with players. Only public info is sent — secret roles stay hidden.",
   joinTitle:"Join Game Room",joinSub:"Enter the room code and password provided by the Case Lead.",joinGo:"Enter Room",
@@ -1279,7 +1294,7 @@ vi:{
   stepsDone:"xong",useScript:"Dùng kịch bản này chơi ngay ›",
   roomBtn:"Phòng",roomTitle:"Phòng Chơi (Quản Trò)",roomJoinBtn:"Tham gia phòng (Người chơi)",roomJoinD:"Nhập mã phòng & mật khẩu để xem bản đồ công khai",
   roomCode:"Mã phòng",roomPass:"Mật khẩu",roomCreate:"Tạo phòng chơi",roomHostBtn:"Tạo phòng chơi (Quản trò)",roomHostD:"Mở phòng trực tiếp để người chơi xem bản đồ công khai",roomGoHost:"Vào giao diện Quản trò ›",roomClose:"Đóng phòng",roomSync:"Đồng bộ lại",
-  roomCopyLink:"Chép link mời",roomCopyInfo:"Chép mã & mật khẩu",roomCopied:"Đã sao chép!",
+  roomCopyLink:"Chép link mời",roomCopyInfo:"Chép mã & mật khẩu",roomCopied:"Đã sao chép!",roomCopyManual:"Chạm giữ đoạn chữ bên dưới để sao chép:",
   roomOnline:"Đang mở · Trực tuyến",roomLocalOnly:"Đồng bộ nội bộ trình duyệt",roomConnecting:"Đang kết nối…",roomDisconnected:"Mất kết nối",
   roomGuests:"Người chơi đang xem",roomHint:"Gửi mã phòng & mật khẩu (hoặc link mời) cho người chơi. Chỉ thông tin công khai được gửi đi — vai trò bí mật luôn được ẩn.",
   joinTitle:"Tham Gia Phòng Chơi",joinSub:"Nhập mã phòng và mật khẩu do quản trò cung cấp.",joinGo:"Vào phòng",
@@ -3817,6 +3832,7 @@ const hostRoom={
   pass:savedRoomCfg.pass||genRoomPass(),
   status:"idle",
   err:"",
+  copyFallback:null,
   mqtt:null,
   raceClients:[],
   reconnTimer:null,
@@ -4118,6 +4134,7 @@ function closeHostRoom(){
   hostRoom.active=false;
   hostRoom.status="idle";
   hostRoom.err="";
+  hostRoom.copyFallback=null;
 }
 
 function handleGuestNomination(fromAddr,toAddr){
@@ -4559,6 +4576,57 @@ function joinGuestRoom(rawCode,rawPass,rawSeat,asGuest=false){
     });
   },200);
 }
+function execCopySync(text){
+  const ta=document.createElement("textarea");
+  ta.value=text;
+  ta.setAttribute("readonly","");
+  ta.contentEditable="true";
+  ta.inputMode="none";
+  ta.style.cssText="position:fixed;top:0;left:0;width:2em;height:2em;padding:0;border:0;outline:0;box-shadow:none;background:transparent;opacity:0.01;font-size:16px;z-index:-1;";
+  const host=document.querySelector(".md")||document.body;
+  host.appendChild(ta);
+  let ok=false;
+  try{
+    ta.focus({preventScroll:true});
+    ta.readOnly=false;
+    const range=document.createRange();
+    range.selectNodeContents(ta);
+    const sel=window.getSelection();
+    if(sel){sel.removeAllRanges();sel.addRange(range);}
+    ta.setSelectionRange(0,text.length);
+    ok=!!document.execCommand("copy");
+  }catch(_){ok=false;}
+  try{const sel=window.getSelection();if(sel)sel.removeAllRanges();}catch(_){}
+  try{ta.blur();}catch(_){}
+  ta.remove();
+  return ok;
+}
+function copyToClipboard(text,label){
+  const isIOS=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==="MacIntel"&&navigator.maxTouchPoints>1);
+  const showFallback=()=>{
+    hostRoom.copyFallback={label,text};
+    render();
+    const inp=$("#roomCopyBox");
+    if(inp){inp.focus();inp.select();try{inp.setSelectionRange(0,text.length);}catch(_){}}
+  };
+  if(isIOS){
+    if(execCopySync(text)){hostRoom.copyFallback=null;return showToast(t("roomCopied"));}
+    if(navigator.clipboard&&window.isSecureContext&&typeof navigator.clipboard.writeText==="function"){
+      navigator.clipboard.writeText(text).then(()=>{hostRoom.copyFallback=null;showToast(t("roomCopied"));}).catch(showFallback);
+      return;
+    }
+    return showFallback();
+  }
+  if(navigator.clipboard&&window.isSecureContext&&typeof navigator.clipboard.writeText==="function"){
+    navigator.clipboard.writeText(text).then(()=>{hostRoom.copyFallback=null;showToast(t("roomCopied"));}).catch(()=>{
+      if(execCopySync(text)){hostRoom.copyFallback=null;showToast(t("roomCopied"));}
+      else showFallback();
+    });
+    return;
+  }
+  if(execCopySync(text)){hostRoom.copyFallback=null;return showToast(t("roomCopied"));}
+  showFallback();
+}
 function roomModal(){
   const gCnt=hostGuestCount();
   const statusLbl=hostRoom.status==="online"?t("roomOnline"):hostRoom.status==="local"?t("roomLocalOnly"):t("roomConnecting");
@@ -4580,6 +4648,7 @@ function roomModal(){
         <button class="btn-primary" data-a="copyRoomLink">🔗 ${t("roomCopyLink")}</button>
         <button data-a="copyRoomInfo">📋 ${t("roomCopyInfo")}</button>
       </div>
+      ${hostRoom.copyFallback?`<div style="display:grid;gap:.3rem;padding:.55rem .65rem;background:var(--bg);border:1px solid var(--gold);border-radius:var(--r-sm)"><small class="hint" style="margin:0;color:var(--gold)">${esc(hostRoom.copyFallback.label)} — ${esc(t("roomCopyManual"))}</small><input id="roomCopyBox" readonly value="${esc(hostRoom.copyFallback.text)}" onclick="this.focus();this.select();try{this.setSelectionRange(0,this.value.length);}catch(_){}" style="font-size:.86rem;user-select:all;-webkit-user-select:all"></div>`:""}
       ${st.view!=="play"?`<button class="btn-gold" data-a="roomGoHost">${t("roomGoHost")}</button>`:""}
       <div class="row" style="justify-content:space-between;margin:0;padding-top:.4rem;border-top:1px solid var(--line)">
         <button class="btn-sm" data-a="syncRoom">🔄 ${t("roomSync")}</button>
@@ -5341,7 +5410,7 @@ document.addEventListener("click",e=>{
     case"goScript":st.view="tool";st.step=0;render();scrollTo(0,0);return;
     case"goHowTo":st.view="howto";render();scrollTo(0,0);return;
     case"goJoin":st.view=(guestRoom.status==="connected"&&guestRoom.state)?"guest":"join";render();scrollTo(0,0);return;
-    case"openRoom":st.roomModal=true;hostRoom.err="";return render();
+    case"openRoom":st.roomModal=true;hostRoom.err="";hostRoom.copyFallback=null;return render();
     case"roomGoHost":{st.roomModal=false;st.view="play";st.step=(st.game&&st.deal)?4:1;render();scrollTo(0,0);return;}
     case"regenRoom":hostRoom.code=genRoomCode();hostRoom.pass=genRoomPass();hostRoom.err="";return render();
     case"createRoom":{
@@ -5353,14 +5422,12 @@ document.addEventListener("click",e=>{
     case"syncRoom":if(hostRoom.active&&(!hostRoom.mqtt||!hostRoom.mqtt.connected)){connectHostOnline();return showToast(t("roomConnecting"));}broadcastPublicState();return showToast(t("roomSync")+" ✓");
     case"copyRoomLink":{
       const url=location.href.split("#")[0]+"#room="+encodeURIComponent(hostRoom.code);
-      if(navigator.clipboard)navigator.clipboard.writeText(url).then(()=>showToast(t("roomCopied"))).catch(()=>prompt(t("roomCopyLink"),url));
-      else prompt(t("roomCopyLink"),url);
+      copyToClipboard(url,t("roomCopyLink"));
       return;
     }
     case"copyRoomInfo":{
       const txt=`${t("roomCode")}: ${hostRoom.code} | ${t("roomPass")}: ${hostRoom.pass}`;
-      if(navigator.clipboard)navigator.clipboard.writeText(txt).then(()=>showToast(t("roomCopied"))).catch(()=>prompt(t("roomCopyInfo"),txt));
-      else prompt(t("roomCopyInfo"),txt);
+      copyToClipboard(txt,t("roomCopyInfo"));
       return;
     }
     case"joinSubmit":{
